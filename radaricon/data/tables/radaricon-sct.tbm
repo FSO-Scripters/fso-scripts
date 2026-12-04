@@ -5,17 +5,28 @@ $On Game Init:
 
 RadarIcon = {}
 
-function RadarIcon:Load()
-	self.ShipIconClasses = {}
-	self.WeaponIconClasses = {}
-	self.GenericIconClasses = {}
-	
+function RadarIcon:GameLoad()
 	if cf.fileExists("radaricon.cfg","data/config",true) then
 		self.Config = axemParse:ReadJSON("radaricon.cfg")
 	else
 		ba.error("RadarIcon: Config file missing! Cannot proceed!\n")
 		return
 	end
+
+	mn.LuaSEXPs["lua-radaricon-activate"].Action = function(...) RadarIcon:Enable(...) end
+
+	mn.LuaSEXPs["lua-radaricon-deactivate"].Action = function() RadarIcon:Disable() end
+
+	if type(self.Config.ToggleKeybind) == "string" then
+		io.Keybinding[self.Config.ToggleKeybind]:registerHook(function() RadarIcon:ToggleOnOff() end, true)
+	end
+end
+
+function RadarIcon:Load()
+	self.ShipIconClasses = {}
+	self.WeaponIconClasses = {}
+	self.GenericIconClasses = {}
+	self.IgnoredShipClasses = {}
 	
 	self.Scalings = self.Config.Scale
 	self.CenterX = gr.getScreenWidth() / 2
@@ -23,11 +34,15 @@ function RadarIcon:Load()
 	self.Scale = (32 / self.Config.IconSize) * self.CenterY / 540 --Fighter Icons should be 32 by 32 on 1080p. This set has them 128 by 128
 	
 	for ship,textureName in pairs(self.Config.Ships) do
-		local locscale = 1
-		if self.Scalings[tb.ShipClasses[ship].Type.Name] ~= nil then
-			locscale = self.Scalings[tb.ShipClasses[ship].Type.Name]
+		if textureName == "<none>" then
+			self.IgnoredShipClasses[ship] = true
+		else
+			local locscale = 1
+			if self.Scalings[tb.ShipClasses[ship].Type.Name] ~= nil then
+				locscale = self.Scalings[tb.ShipClasses[ship].Type.Name]
+			end
+			self.ShipIconClasses[ship] = RadarIcon:BakeTexture(textureName, locscale)
 		end
-		self.ShipIconClasses[ship] = RadarIcon:BakeTexture(textureName, locscale)
 	end
 
 	for weapon,textureName in pairs(self.Config.Weapons) do
@@ -301,6 +316,10 @@ function RadarIcon:MaybeAddShip(ship)
 	if ship:getBreedName() ~= "Ship" or not self.Teams[ship.Team.Name] then
 		return
 	end
+	
+	if self.IgnoredShipClasses[ship.Class.Name] then
+		return
+	end
 
 	local texture = self.ShipIconClasses[ship.Class.Name]
 	if texture ~= nil then
@@ -370,6 +389,20 @@ function RadarIcon:LoadShips()
 	end
 end
 
+function RadarIcon:ToggleOnOff()
+	if self.Enabled then
+		self.Enabled = false
+	elseif next(self.Teams) ~= nil then --Assume that if no team can have icons, radaricons was probably disabled by SEXP or not even enabled at all, so prevent any toggle here.
+		self.Enabled = true
+
+		--Force a reload of currently present things that need an icon
+		self.ShipIcons = {}
+		self.WeaponIcons = {}
+		RadarIcon:LoadShips()
+	end
+
+end
+
 function RadarIcon:Enable(...)
 	self.Enabled = true
 	
@@ -381,11 +414,11 @@ function RadarIcon:Enable(...)
 end 
 
 function RadarIcon:Disable()
-	RadarIcon.Enabled = false
-	RadarIcon.ShipIcons = {}
-	RadarIcon.WeaponIcons = {}
-	RadarIcon.Teams = {}
-	RadarIcon.ColorCache = {}
+	self.Enabled = false
+	self.ShipIcons = {}
+	self.WeaponIcons = {}
+	self.Teams = {}
+	self.ColorCache = {}
 end
 
 -----------------------------
@@ -568,9 +601,7 @@ function RadarIcon:Draw()
 	end
 end
 
-mn.LuaSEXPs["lua-radaricon-activate"].Action = function(...) RadarIcon:Enable(...) end
-
-mn.LuaSEXPs["lua-radaricon-deactivate"].Action = function() RadarIcon:Disable() end
+RadarIcon:GameLoad()
 
 ]
 
