@@ -14,7 +14,7 @@ $Subcategory: Scripted
 $Minimum Arguments: 1
 $Maximum Arguments: 3
 $Return Type: Nothing
-$Description: Sets the options for the speedlines. 0 = Always off (default), 1 = Always on, 2 = Fades in intensity depending on a low (default 100) and high speed (default 120).
+$Description: Sets the options for the speedlines. 0 = Always off (default), 1 = Always on, 2 = Fades in intensity depending on a low (default 100) and high speed (default 120), 3 = Holds the alpha last set by lua-speedlines-fade or lua-speedlines-set-alpha.
 $Parameter:
 	+Description: Mode
 	+Type: number
@@ -25,5 +25,32 @@ $Parameter:
 	+Description: High speed (speed when speedlines are fully visible)
 	+Type: number
 
+$Operator: lua-speedlines-set-alpha
+$Category: Change
+$Subcategory: Scripted
+$Minimum Arguments: 1
+$Maximum Arguments: 1
+$Return Type: Nothing
+$Description: Activates the speed lines at the specified alpha value.
+$Parameter:
+	+Description: Alpha value (as a percentage, from 0 to 100)
+	+Type: number
+
+$Operator: lua-speedlines-fade
+$Category: Change
+$Subcategory: Scripted
+$Minimum Arguments: 3
+$Maximum Arguments: 3
+$Return Type: Nothing
+$Description: Fades the speed lines from one alpha value to another over a period of time.  After the fade, the lines remain at the most recently set alpha.
+$Parameter:
+	+Description: Initial alpha value (as a percentage, from 0 to 100)
+	+Type: number
+$Parameter:
+	+Description: Final alpha value (as a percentage, from 0 to 100)
+	+Type: number
+$Parameter:
+	+Description: The duration of the fade (in milliseconds)
+	+Type: number
 
 #End
