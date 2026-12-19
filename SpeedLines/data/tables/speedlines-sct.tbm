@@ -8,11 +8,17 @@ Speedlines = {}
 
 function Speedlines:Load()
 
+	if self.Enabled then return end
+
 	self.Effect = gr.loadTexture("speedlines", true)
+	if not self.Effect:isValid() then
+		ba.warning("Speedlines Script: Couldn't load the speedlines texture!\n")
+		return
+	end
 	self.Enabled = true
 	
 	self.NumFrames = self.Effect:getFramesLeft()
-	self.FPS = self.Effect:getFPS() 	
+	self.FPS = self.Effect:getFPS()
 	
 	self.Draw = nil
 	
@@ -24,7 +30,9 @@ end
 
 function Speedlines:Unload()
 
-	if self.Enabled then self.Effect:unload() end
+	if self.Enabled then
+		self.Effect:unload()
+	end
 	self.Enabled = nil
 
 end
@@ -39,15 +47,22 @@ function Speedlines:DrawLines(mode)
 			alpha = 1
 		elseif mode == 2 then
 			if hv.Player and hv.Player:isValid() and hv.Player.HitpointsLeft > 0 then
-				alpha = (hv.Player.Physics:getForwardSpeed() - self.SpeedLow) / (self.SpeedHigh - self.SpeedLow)
-				if alpha < 0 then alpha = 0 end
-				if alpha > 1 then alpha = 1 end
+				local speed = hv.Player.Physics:getForwardSpeed()
+				local range = self.SpeedHigh - self.SpeedLow
+				if range <= 0 then
+					-- invalid range; just switch on at the low speed
+					alpha = (speed >= self.SpeedLow) and 1 or 0
+				else
+					alpha = (speed - self.SpeedLow) / range
+					if alpha < 0 then alpha = 0 end
+					if alpha > 1 then alpha = 1 end
+				end
 			end
 		end
 	
 		local w, h = gr.getScreenWidth(), gr.getScreenHeight()
 		local missiontime = mn.getMissionTime()
-		local i = (missiontime * self.FPS) % self.NumFrames
+		local i = math.floor(missiontime * self.FPS) % self.NumFrames + 1	-- texture frames are 1-based
 	
 		gr.drawImage(self.Effect[i], 0, 0, w, h, 0, 0, 1, 1, alpha)
 	
@@ -66,8 +81,8 @@ function Speedlines:SetOptions(mode,low,high)
 	self.SpeedLow = low or 100
 	self.SpeedHigh = high or 120
 	
-	if self.SpeedHigh < self.SpeedLow then
-		ba.warning("Speedlines Script: High Speed is lower than Low Speed. FIX IT!\n")
+	if self.SpeedHigh <= self.SpeedLow then
+		ba.warning("Speedlines Script: High Speed must be greater than Low Speed. FIX IT!\n")
 	end
 
 end
@@ -77,26 +92,20 @@ mn.LuaSEXPs["lua-speedlines-set"].Action = function(mode, low, high) Speedlines:
 
 ]
 
+$On Mission End:
+[
+	Speedlines:Unload()
+]
+
 $State: GS_STATE_GAME_PLAY
-$On Gameplay Start:
-[
-	Speedlines:Unload()
-]
-
-$On State End:
-[
-	Speedlines:Unload()
-]
-
 $On Frame:
 [
-
-if Speedlines.Enabled and Speedlines.Mode > 0 then
-	
-	Speedlines:DrawLines(Speedlines.Mode)
-	
-end
-
+	local sp = Speedlines
+	if sp.Enabled then
+		if sp.Mode > 0 then
+			sp:DrawLines(sp.Mode)
+		end
+	end
 ]
 
 #End
