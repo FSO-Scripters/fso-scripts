@@ -24,6 +24,15 @@ $On Game Init:
 		return ""
 	end
 
+	--the player's per-mission stats that are saved and restored, by their scoring_stats names
+	local PLAYER_STAT_FIELDS = {"MissionScore", "MissionTotalKills", "MissionAllKills", "MissionFriendlyKills", "MissionAssists", "MissionDeaths", "MissionPrimaryShotsFired", "MissionPrimaryShotsHit", "MissionPrimaryFriendlyHit", "MissionSecondaryShotsFired", "MissionSecondaryShotsHit", "MissionSecondaryFriendlyHit"}
+
+	--true if the handle's type has the named virtual variable.  Reading a member the engine lacks opens an error dialog, so the metatable is checked instead.
+	local function HasVirtvar(handle, name)
+		local mt = getmetatable(handle)
+		return type(mt) == "table" and type(mt.__virtvars) == "table" and mt.__virtvars[name] ~= nil
+	end
+
 	-- ================================================== --
 	-- sexp functions (public API)
 	-- ================================================== --
@@ -60,6 +69,13 @@ $On Game Init:
 		end
 	end
 
+	function ShipSave:save_player_stats()
+		self.shipsaveload_data.stats = self:write_stats_string()
+	end
+	mn.LuaSEXPs["lua-save-player-stats"].Action = function()
+		ShipSave:save_player_stats()
+	end
+
 	function ShipSave:save_done()
 		self:saveshipfile()
 	end
@@ -91,6 +107,26 @@ $On Game Init:
 		for i,v in ipairs(arg) do
 			ShipSave:load_ship(v[1], loadtype)
 		end
+		ShipSave:load_damage_records(loadtype, arg)
+	end
+
+	-- type = 4
+	-- loads additionally to type = 3: damage records
+	-- must be called after all the listed ships are loaded, because a record is restored only if the damaging ship is present
+	function ShipSave:load_damage_records(loadtype, shiplist)
+		if not loadtype or loadtype < 4 then
+			return
+		end
+		for i,v in ipairs(shiplist) do
+			local ship = mn.Ships[v[1]]
+			local shipstring = self.shipsaveload_data.ships[v[1]]
+			if shipstring and ship and ship:isValid() then
+				local shipdata = self:shipstringsplitter(shipstring)
+				if shipdata and shipdata[1][1] == 1 then
+					self:damageinsert(shipdata[5], ship)
+				end
+			end
+		end
 	end
 
 	function ShipSave:make_ship_arrive(shipname)
@@ -120,6 +156,7 @@ $On Game Init:
 			ShipSave:make_ship_arrive(v[1])
 			ShipSave:load_ship(v[1], loadtype)
 		end
+		ShipSave:load_damage_records(loadtype, arg)
 	end
 
 	function ShipSave:load_variable(varname)
@@ -131,6 +168,13 @@ $On Game Init:
 		for i,v in ipairs(arg) do
 			ShipSave:load_variable(v[1].Name)
 		end
+	end
+
+	function ShipSave:load_player_stats()
+		self:read_stats_from_string(self.shipsaveload_data.stats)
+	end
+	mn.LuaSEXPs["lua-load-player-stats"].Action = function()
+		ShipSave:load_player_stats()
 	end
 
 	function ShipSave:copy_ship(shipname1, shipname2, loadtype)
@@ -190,10 +234,19 @@ $On Game Init:
 	-- internal functions, not called by sexp
 	-- ================================================== --
 
+	--checks whether the engine has the scoring API, which player stats and damage records need
+	function ShipSave:check_scoring_support()
+		self.scoring_supported = HasVirtvar(ba.getCurrentPlayer().Stats, "MissionAllKills")
+		if not self.scoring_supported then
+			ba.print("SaveLoad: this engine has no scoring API; player stats and damage records will not be saved or loaded\n")
+		end
+	end
+
 	function ShipSave:clear()
 		self.shipsaveload_data = {}
 		self.shipsaveload_data.ships = {}
 		self.shipsaveload_data.variables = {}
+		self.shipsaveload_data.stats = nil
 	end
 
 	--stores data into the savefile
@@ -232,6 +285,11 @@ $On Game Init:
 		-- write ship info
 		for k,v in pairs(self.shipsaveload_data.ships) do
 			file:write(v .. "\n")
+		end
+
+		-- write player stats
+		if self.shipsaveload_data.stats then
+			file:write("§stats&" .. self.shipsaveload_data.stats .. "\n")
 		end
 
 		file:close()
@@ -283,6 +341,12 @@ $On Game Init:
 					break
 				end
 			end
+		end
+
+		-- get the player stats, if there are any
+		local statsline = file:read("*l")
+		if statsline then
+			self.shipsaveload_data.stats = string.match(statsline, "^§stats&(.*)$")
 		end
 
 		file:close()
@@ -337,6 +401,122 @@ $On Game Init:
 				return
 			end
 			var.Value = arr[3]
+		end
+	end
+
+	--percent-encodes a name so that it cannot contain any of the separators
+	function ShipSave:escape(str)
+		return (string.gsub(str, "[^%w _%-%.#]", function(c) return string.format("%%%02X", string.byte(c)) end))
+	end
+
+	function ShipSave:unescape(str)
+		return (string.gsub(str, "%%(%x%x)", function(hex) return string.char(tonumber(hex, 16)) end))
+	end
+
+	function ShipSave:is_current_mission(mission)
+		return string.lower(mission) == string.lower(mn.getMissionFilename())
+	end
+
+	--collects the player's per-mission stats; returns nil if the engine does not support it
+	function ShipSave:write_stats_string()
+		if not self.scoring_supported then
+			ba.print("SaveLoad: this engine has no scoring API, not saving player stats\n")
+			return nil
+		end
+
+		local player = ba.getCurrentPlayer()
+		local stats = player.Stats
+		local arr = {}
+		arr[1] = "mission=" .. self:escape(mn.getMissionFilename())
+		arr[2] = "pilot=" .. self:escape(player:getName())
+		for i,field in ipairs(PLAYER_STAT_FIELDS) do
+			arr[#arr+1] = field .. "=" .. stats[field]
+		end
+		arr[#arr+1] = "MissionMedalEarned=" .. self:escape(stats.MissionMedalEarned)
+		arr[#arr+1] = "MissionPromotionGranted=" .. self:booltonum(stats.MissionPromotionGranted)
+
+		-- kills by ship class
+		for i=1,#tb.ShipClasses do
+			local class = tb.ShipClasses[i]
+			local kills = stats:getMissionShipclassKills(class)
+			if kills > 0 then
+				arr[#arr+1] = "class:" .. self:escape(class.Name) .. "=" .. kills
+			end
+		end
+		return table.concat(arr, "&")
+	end
+
+	--overwrites the player's per-mission stats with the saved ones
+	function ShipSave:read_stats_from_string(str)
+		if not str then
+			ba.print("SaveLoad: no saved player stats, nothing to load\n")
+			return
+		end
+		if not self.scoring_supported then
+			ba.print("SaveLoad: this engine has no scoring API, not loading player stats\n")
+			return
+		end
+
+		local saved = {}
+		local classkills = {}
+		for i,token in ipairs(self:split(str, "&")) do
+			local key, value = string.match(token, "^(.-)=(.*)$")
+			if not key then
+				ba.print("SaveLoad: player stat '" .. token .. "' is malformed, skipping\n")
+			else
+				local classname = string.match(key, "^class:(.*)$")
+				if classname then
+					classkills[self:unescape(classname)] = self:parsenumber(value, "kills of ship class " .. classname)
+				else
+					saved[key] = self:unescape(value)
+				end
+			end
+		end
+
+		-- mission stats are added to the pilot's totals at debriefing, so in another mission they would be counted twice
+		if not saved.mission or not self:is_current_mission(saved.mission) then
+			ba.print("SaveLoad: player stats were saved in mission '" .. tostring(saved.mission) .. "', not loading them in this one\n")
+			return
+		end
+		local player = ba.getCurrentPlayer()
+		if saved.pilot ~= player:getName() then
+			ba.print("SaveLoad: player stats were saved by another pilot, not loading them\n")
+			return
+		end
+
+		local stats = player.Stats
+		for i,field in ipairs(PLAYER_STAT_FIELDS) do
+			local num = self:parsenumber(saved[field], field)
+			if num then
+				stats[field] = num
+			end
+		end
+
+		-- the engine grants medals and promotions only in a campaign, but the setters do not check for one
+		if mn.isInCampaign() then
+			local medal = saved.MissionMedalEarned
+			if medal then
+				stats.MissionMedalEarned = medal
+				if stats.MissionMedalEarned ~= medal then
+					ba.print("SaveLoad: saved medal '" .. medal .. "' not found, skipping\n")
+				end
+			end
+			local promotion = self:parsenumber(saved.MissionPromotionGranted, "MissionPromotionGranted")
+			if promotion then
+				stats.MissionPromotionGranted = self:numtobool(promotion)
+			end
+		else
+			ba.print("SaveLoad: not in a campaign, skipping any saved medal or promotion\n")
+		end
+
+		-- a class that was not saved had no kills
+		for i=1,#tb.ShipClasses do
+			local class = tb.ShipClasses[i]
+			stats:setMissionShipclassKills(class, classkills[class.Name] or 0)
+			classkills[class.Name] = nil
+		end
+		for name,kills in pairs(classkills) do
+			ba.print("SaveLoad: ship class '" .. name .. "' not found, skipping its " .. kills .. " saved kills\n")
 		end
 	end
 
@@ -497,6 +677,10 @@ $On Game Init:
 				coords[i+15] = ship.Physics.RotationalVelocity[i]
 			end
 			shipdata[4] = coords
+
+			if self.scoring_supported then
+				shipdata[5] = self:damagedatacollect(ship)
+			end
 		else
 			shipdata[1] = {}
 			-- the registry's EXITED status does not distinguish destroyed from departed
@@ -639,6 +823,42 @@ $On Game Init:
 		end
 	end
 
+	function ShipSave:damagedatacollect(ship)		--who damaged the ship and by how much, which decide kill and assist credit
+		local damagedata = {}
+		damagedata.mission = mn.getMissionFilename()
+		damagedata.total = ship.TotalDamageReceived
+		damagedata.records = {}
+		for i,record in ipairs(ship:getDamageRecords()) do
+			damagedata.records[i] = { Ship = record.Ship, Damage = record.Damage }
+		end
+		return damagedata
+	end
+
+	--restores damage records.  Damage from a ship that is not present is skipped.
+	function ShipSave:damageinsert(damagedata,ship)
+		if not damagedata or not self.scoring_supported then
+			ba.print("SaveLoad: " .. ship.Name .. ": no damage records to load\n")
+			return
+		end
+		if not self:is_current_mission(damagedata.mission) then
+			ba.print("SaveLoad: " .. ship.Name .. ": damage records were saved in mission '" .. damagedata.mission .. "', not loading them in this one\n")
+			return
+		end
+
+		ship.TotalDamageReceived = damagedata.total
+
+		local records = {}
+		for i,record in ipairs(damagedata.records) do
+			local damager = mn.Ships[record.Ship]
+			if damager and damager:isValid() then
+				records[#records+1] = record
+			else
+				ba.print("SaveLoad: " .. ship.Name .. ": '" .. record.Ship .. "' is not present, skipping its damage\n")
+			end
+		end
+		ship:setDamageRecords(records)
+	end
+
 	function ShipSave:weaponsdatacollect(object,which_wep)		--weapondata to array
 		local array = {}
 		local bank = object.PrimaryBanks		--handle primaries
@@ -776,8 +996,19 @@ $On Game Init:
 			addstring = self:createweaponstring(shipdata[3])		--weapons
 			savestring = (savestring..addstring..":")
 			savestring = (savestring..table.concat(shipdata[4],",",1,18))		--position and orientation
+			if shipdata[5] then
+				savestring = (savestring..":"..self:createdamagestring(shipdata[5]))		--damage records
+			end
 		else
 			savestring = (savestring..":::")
+		end
+		return savestring
+	end
+
+	function ShipSave:createdamagestring(damagedata)		--damage record string creation for savefile
+		local savestring = (self:escape(damagedata.mission)..","..damagedata.total)
+		for i,record in ipairs(damagedata.records) do
+			savestring = (savestring.."&"..self:escape(record.Ship)..","..record.Damage)
 		end
 		return savestring
 	end
@@ -883,8 +1114,34 @@ $On Game Init:
 					return nil
 				end
 			end
+
+			-- absent if the engine that made the save had no scoring API; the ship can be loaded without it
+			if temp[5] then
+				shipdata[5] = self:damagestringsplitter(temp[5])
+			end
 		end
 		return shipdata
+	end
+
+	function ShipSave:damagestringsplitter(damagestring)		--splits damage records into a table; returns nil if the string is malformed
+		local damagedata = {}
+		damagedata.records = {}
+		for i,token in ipairs(self:split(damagestring,"&")) do
+			local fields = self:split(token,",")
+			local num = self:parsenumber(fields[2], "damage")
+			if num == nil then
+				ba.print("SaveLoad: damage records are malformed, skipping them\n")
+				return nil
+			end
+			local name = self:unescape(fields[1])
+			if i == 1 then
+				damagedata.mission = name
+				damagedata.total = num
+			else
+				damagedata.records[i-1] = { Ship = name, Damage = num }
+			end
+		end
+		return damagedata
 	end
 
 	function ShipSave:weaponstringsplitter(subtempint)		--splits weapondata into array; returns nil if the string is malformed
@@ -936,6 +1193,7 @@ $On Game Init:
 $On Mission Start:
 [
 	ShipSave.save_file_exists_cache = {}
+	ShipSave:check_scoring_support()
 	ShipSave:save_init(mn.getMissionFilename())
 ]
 
