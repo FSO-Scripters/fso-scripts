@@ -309,8 +309,13 @@ $On Game Init:
 			return
 		end
 
+		-- file:read("*l") splits lines longer than about 10K, which a ship with many turrets can exceed
+		local contents = file:read("*a") or ""
+		file:close()
+		local lines = self:split((string.gsub(contents, "\r", "")), "\n")
+
 		-- get the variables
-		local varline = file:read("*l")
+		local varline = lines[1]
 		if varline and string.find(varline, "§") == 1 then
 			local tempb = self:split(varline, "§")
 			if tempb[2] and tempb[2] ~= "" then
@@ -329,11 +334,13 @@ $On Game Init:
 		end
 
 		-- get the ships
-		local shipline = file:read("*l")
+		local n_ships = 0
+		local shipline = lines[2]
 		if shipline and shipline ~= "" then
 			local ships = self:split(shipline, ",")
-			for i=1,#ships do
-				local shipline = file:read("*l")
+			n_ships = #ships
+			for i=1,n_ships do
+				local shipline = lines[i+2]
 				if shipline and shipline ~= "" then
 					self.shipsaveload_data.ships[ships[i]] = shipline
 				else
@@ -344,12 +351,10 @@ $On Game Init:
 		end
 
 		-- get the player stats, if there are any
-		local statsline = file:read("*l")
+		local statsline = lines[n_ships+3]
 		if statsline then
 			self.shipsaveload_data.stats = string.match(statsline, "^§stats&(.*)$")
 		end
-
-		file:close()
 	end
 
 	function ShipSave:write_variable_string(varname)
