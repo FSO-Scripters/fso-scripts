@@ -33,6 +33,14 @@ $Parameter:
 	+Description: Variable to save
 	+Type: variable
 
+$Operator: lua-save-player-stats
+$Category: Change
+$Subcategory: Save/Load
+$Minimum Arguments: 0
+$Maximum Arguments: 0
+$Return Type: Nothing
+$Description: Saves the player's stats for the current mission: score, kills, assists, accuracy, and any medal or promotion granted.  Call this between lua-save-init and lua-save-done.  Does nothing on an engine without the scoring API.
+
 $Operator: lua-save-done
 $Category: Change
 $Subcategory: Save/Load
@@ -59,7 +67,7 @@ $Minimum Arguments: 2
 $Return Type: Nothing
 $Description: Loads one or more ships.  If a ship is not present at the time the SEXP is called, that ship will be skipped.
 $Parameter:
-	+Description: Load type.  1 = hitpoints and weapon loadout$semicolon 2 = add weapon/afterburner/shield energy$semicolon 3 = add position and orientation.
+	+Description: Load type.  1 = hitpoints and weapon loadout$semicolon 2 = add weapon/afterburner/shield energy$semicolon 3 = add position and orientation$semicolon 4 = add damage records, which decide kill credit (only in the mission where they were saved).  For type 4, load the attacking ships in the same call or an earlier one, because damage from a ship that is not present is skipped.
 	+Type: number
 $Repeat
 $Parameter:
@@ -73,7 +81,7 @@ $Minimum Arguments: 2
 $Return Type: Nothing
 $Description: Loads one or more ships, causing them to instantly arrive if they are not present.  A ship that had not arrived when the save was made has no saved data, so it will simply arrive with its mission settings.
 $Parameter:
-	+Description: Load type.  1 = hitpoints and weapon loadout$semicolon 2 = add weapon/afterburner/shield energy$semicolon 3 = add position and orientation.
+	+Description: Load type.  1 = hitpoints and weapon loadout$semicolon 2 = add weapon/afterburner/shield energy$semicolon 3 = add position and orientation$semicolon 4 = add damage records, which decide kill credit (only in the mission where they were saved).  For type 4, load the attacking ships in the same call or an earlier one, because damage from a ship that is not present is skipped.
 	+Type: number
 $Repeat
 $Parameter:
@@ -90,6 +98,14 @@ $Repeat
 $Parameter:
 	+Description: Variable to load
 	+Type: variable
+
+$Operator: lua-load-player-stats
+$Category: Change
+$Subcategory: Save/Load
+$Minimum Arguments: 0
+$Maximum Arguments: 0
+$Return Type: Nothing
+$Description: Replaces the player's stats for the current mission with the saved ones.  Call this after lua-load-init.  The stats are loaded only for the same pilot in the same mission, and a medal or promotion only in a campaign.  Does nothing on an engine without the scoring API.
 
 $Operator: lua-copy-ship
 $Category: Change
