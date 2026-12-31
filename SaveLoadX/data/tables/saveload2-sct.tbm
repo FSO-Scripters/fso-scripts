@@ -150,6 +150,13 @@ function SaveState:CheckLateData(ship)
 		end
 	end
 
+	--Ships in a wing's later waves are not in the arrival list at load, so they are never cued. Only wing ships are
+	--checked, because ship-create can reuse the name of a ship that is gone.
+	local data = self.CurrentData[thisShipName]
+	if type(data) == "table" and (data.HasBeenDestroyed or data.HasDeparted) and NameIfValid(ship:getWing()) ~= "" then
+		self:ApplyLateData(ship,data)
+	end
+
 end
 
  --Collecting data from a ship
