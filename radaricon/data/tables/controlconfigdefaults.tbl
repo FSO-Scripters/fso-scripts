@@ -1,0 +1,10 @@
+#ControlConfigOverride
+
+$Bind: CUSTOM_CONTROL_1
+  $Primary:
+    $Controller: CID_KEYBOARD
+    $Flags: NONE
+    $Input: ALT-SHIFT-KEY_J
+  $Text: Toggle RadarIcons
+
+#End
