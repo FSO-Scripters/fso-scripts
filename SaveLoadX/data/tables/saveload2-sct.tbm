@@ -20,6 +20,15 @@ end
 --FSO 26.0 deprecated the old persistence enum names, which raise an error in a mod targeting 26.0 or later
 local PERSIST_NONE = SEXPVAR_PERSIST_NONE or SEXPVAR_NOT_PERSISTENT
 
+--The player's per-mission stats that are saved and restored, by their scoring_stats names.
+local PLAYER_STAT_FIELDS = {"MissionScore", "MissionTotalKills", "MissionAllKills", "MissionFriendlyKills", "MissionAssists", "MissionDeaths", "MissionPrimaryShotsFired", "MissionPrimaryShotsHit", "MissionPrimaryFriendlyHit", "MissionSecondaryShotsFired", "MissionSecondaryShotsHit", "MissionSecondaryFriendlyHit"}
+
+--True if the handle's type has the named virtual variable. Reading a member the engine lacks opens an error dialog, so the metatable is checked instead.
+local function HasVirtvar(handle, name)
+	local mt = getmetatable(handle)
+	return type(mt) == "table" and type(mt.__virtvars) == "table" and mt.__virtvars[name] ~= nil
+end
+
 function SaveState:Init()
 
 	ba.print("SAVELOAD: Initialization begun...!\n")
@@ -36,6 +45,8 @@ function SaveState:Init()
 	
 	self.CurrentIndex = nil
 	self.CurrentData = nil
+	self.LateKills = {}	--names of arrived ships to destroy on the next frame
+	self.PendingDamage = {}	--damager name -> list of { Target = ship name, Damage = number } waiting for the damager to arrive
 	self.WingList = {}
 	self.QueryStatusWarned = {}
 	self.SupportShips = {}	--set of ship names identified as support ships while a live handle was available
@@ -63,6 +74,10 @@ function SaveState:Init()
 	self.AssistAmmo = nil
 	
 	self.ShipFlags = {"invulnerable", "protect-ship", "beam-protect-ship", "flak-protect-ship", "laser-protect-ship", "missile-protect-ship", "cargo-known", "hidden-from-sensors", "stealth", "friendly-stealth-invisible", "afterburners-locked", "primaries-locked", "secondaries-locked", "free-afterburner-use"}
+
+	--Player stats and ship damage records need an engine with the scoring API; everything else is saved either way
+	self.ScoringSupported = HasVirtvar(ba.getCurrentPlayer().Stats, "MissionAllKills")
+	ba.print("SAVELOAD: Player stats and damage records " .. (self.ScoringSupported and "will" or "will not") .. " be saved (engine scoring API " .. (self.ScoringSupported and "found" or "not found") .. ")\n")
 
 end
 
@@ -121,6 +136,7 @@ function SaveState:AddShip(ship)
 
 	if self.CurrentIndex then
 		self:CheckLateData(ship)
+		self:ApplyPendingDamage(ship)
 	end
 
 end
@@ -148,6 +164,13 @@ function SaveState:CheckLateData(ship)
 
 			return
 		end
+	end
+
+	--Ships in a wing's later waves are not in the arrival list at load, so they are never cued. Only wing ships are
+	--checked, because ship-create can reuse the name of a ship that is gone.
+	local data = self.CurrentData[thisShipName]
+	if type(data) == "table" and (data.HasBeenDestroyed or data.HasDeparted) and NameIfValid(ship:getWing()) ~= "" then
+		self:ApplyLateData(ship,data)
 	end
 
 end
@@ -393,6 +416,26 @@ function SaveState:GetShipData(shipname)
 			t.Velocity.z = ship.Physics.Velocity.z
 			ba.print("   Velocity: " .. tostring(ship.Physics.Velocity) .. "\n")
 		
+			--Who damaged the ship and by how much, which decide kill and assist credit
+			if self.ScoringSupported then
+				t.DamageTotal = ship.TotalDamageReceived
+				ba.print("   Damage Total: " .. tostring(t.DamageTotal) .. "\n")
+				t.DamageRecords = {}
+				for i, record in ipairs(ship:getDamageRecords()) do
+					t.DamageRecords[i] = { Ship = record.Ship, Damage = record.Damage }
+					ba.print("     Damage from " .. tostring(record.Ship) .. ": " .. tostring(record.Damage) .. "\n")
+				end
+				--The engine does not know about damage still held from an earlier load
+				for damager, pending in pairs(self.PendingDamage) do
+					for _, p in ipairs(pending) do
+						if p.Target == shipname then
+							t.DamageRecords[#t.DamageRecords+1] = { Ship = damager, Damage = p.Damage }
+							ba.print("     Held damage from " .. damager .. ": " .. tostring(p.Damage) .. "\n")
+						end
+					end
+				end
+			end
+
 		end
 		
 	end
@@ -750,6 +793,17 @@ function SaveState:ApplyVariableData(varTable)
 
 end
 
+--Copies the entries of ships or wings that were destroyed or had departed and have no newer entry
+function SaveState:CopyGone(from, to, exclusionList)
+
+	for name, old in pairs(from or {}) do
+		if type(old) == "table" and (old.HasBeenDestroyed or old.HasDeparted) and to[name] == nil and not self:CheckList(exclusionList, name) then
+			to[name] = old
+		end
+	end
+
+end
+
  --This is what lua-savestate-save calls
  --We go through THE LIST and nab all of the ship data which will go into self.LoadedData which is what will get saved.
  --We use the ship name as a key for the data table for ease of retrival and checking later. This might take a bit more CPU time, but we can probably spare it.
@@ -758,6 +812,9 @@ function SaveState:SaveAll(index, ...)
 	ba.print("SAVELOAD: ***** BEGINNING SAVE STATE! *****\n")
 
 	if not self.Enabled then return false end
+
+	--Events run after arrivals in the same frame, so a ship waiting to be killed would otherwise be saved alive
+	self:KillLateShips()
 
 	local data = {}
 	
@@ -791,7 +848,17 @@ function SaveState:SaveAll(index, ...)
 		end
 	end
 
+	--Ships and wings that were gone in the loaded save state and were kept from arriving are not in the lists, but are still gone
+	if self.CurrentData then
+		self:CopyGone(self.CurrentData, data, exclusionList)
+		self:CopyGone(self.CurrentData.Wings, data.Wings, exclusionList)
+	end
+
 	data.Variables = self:GetVariableData(exclusionList)
+
+	if self.ScoringSupported then
+		data.PlayerStats = self:GetPlayerStats()
+	end
 
 	local slot
 	if index ~= nil then
@@ -835,6 +902,7 @@ function SaveState:LoadAll(index)
 	--Keep the loaded slot itself: later saves and clears change LoadedData, but not the state this mission was loaded into
 	self.CurrentIndex = index
 	self.CurrentData = thisloadeddata
+	self.PendingDamage = {}
 
 	--Restore mission variables before touching ships, so any SEXP evaluation
 	--triggered by ship-apply code sees the correct variable values.
@@ -848,8 +916,9 @@ function SaveState:LoadAll(index)
 			local data = thisloadeddata[thisShipName]
 
 			if type(data) == "table" then
-				if data.IsInMission then --Present from the start and was alive during save...
+				if data.IsInMission and not data.HasBeenDestroyed then --Present from the start and was alive during save...
 					self:ApplyData(thisShip,data)
+					self:ApplyDamageData(thisShip,data)
 				else
 					if data.HasBeenDestroyed then -- or was destroyed
 						self:InstantKill(thisShip)
@@ -880,6 +949,153 @@ function SaveState:LoadAll(index)
 			end
 		end
 
+	end
+
+	self:ApplyPlayerStats(thisloadeddata.PlayerStats)
+
+end
+
+--Collects the player's per-mission stats, including kills by ship class, keyed by class name.
+function SaveState:GetPlayerStats()
+
+	ba.print("SAVELOAD: Getting player mission stats...\n")
+
+	local stats = ba.getCurrentPlayer().Stats
+	local t = {}
+
+	for _, field in ipairs(PLAYER_STAT_FIELDS) do
+		t[field] = stats[field]
+		ba.print("   " .. field .. ": " .. tostring(t[field]) .. "\n")
+	end
+
+	t.MissionMedalEarned = stats.MissionMedalEarned
+	ba.print("   MissionMedalEarned: " .. tostring(t.MissionMedalEarned) .. "\n")
+	t.MissionPromotionGranted = stats.MissionPromotionGranted
+	ba.print("   MissionPromotionGranted: " .. tostring(t.MissionPromotionGranted) .. "\n")
+
+	t.ShipclassKills = {}
+	for i = 1, #tb.ShipClasses do
+		local class = tb.ShipClasses[i]
+		local kills = stats:getMissionShipclassKills(class)
+		if kills > 0 then
+			t.ShipclassKills[class.Name] = kills
+			ba.print("   Kills of " .. class.Name .. ": " .. kills .. "\n")
+		end
+	end
+
+	return t
+
+end
+
+--Overwrites the player's per-mission stats with the saved ones. Kills by ship class that were not saved are set to 0.
+function SaveState:ApplyPlayerStats(saved)
+
+	if not self.ScoringSupported then return end
+
+	if type(saved) ~= "table" then
+		ba.print("SAVELOAD: No player stats in this save state, leaving the player's stats alone\n")
+		return
+	end
+
+	ba.print("SAVELOAD: Applying player mission stats...\n")
+
+	local stats = ba.getCurrentPlayer().Stats
+
+	for _, field in ipairs(PLAYER_STAT_FIELDS) do
+		if type(saved[field]) == "number" then
+			stats[field] = saved[field]
+			ba.print("   " .. field .. ": " .. tostring(stats[field]) .. "\n")
+		end
+	end
+
+	--The engine grants medals and promotions only in a campaign, but the setters do not check for one
+	if mn.isInCampaign() then
+		if type(saved.MissionMedalEarned) == "string" then
+			stats.MissionMedalEarned = saved.MissionMedalEarned
+			if stats.MissionMedalEarned ~= saved.MissionMedalEarned then
+				ba.print("SAVELOAD: Saved medal '" .. saved.MissionMedalEarned .. "' not found, skipping\n")
+			end
+		end
+		if type(saved.MissionPromotionGranted) == "boolean" then
+			stats.MissionPromotionGranted = saved.MissionPromotionGranted
+		end
+	else
+		ba.print("SAVELOAD: Not in a campaign, skipping any saved medal or promotion\n")
+	end
+
+	local classKills = saved.ShipclassKills
+	if type(classKills) ~= "table" then classKills = {} end
+
+	for i = 1, #tb.ShipClasses do
+		local class = tb.ShipClasses[i]
+		local kills = classKills[class.Name]
+		if type(kills) ~= "number" then kills = 0 end
+		stats:setMissionShipclassKills(class, kills)
+	end
+
+	for name, kills in pairs(classKills) do
+		local class = tb.ShipClasses[name]
+		if not (class and class:isValid()) then
+			ba.print("SAVELOAD: Saved kills of ship class '" .. tostring(name) .. "' not found, skipping " .. tostring(kills) .. " kills\n")
+		end
+	end
+
+end
+
+--Restores who damaged a ship and by how much, which decide kill and assist credit. Damage from a ship that has
+--not arrived yet is held until it arrives.
+function SaveState:ApplyDamageData(ship, data)
+
+	if not self.ScoringSupported or type(data.DamageRecords) ~= "table" then return end
+
+	ba.print("SAVELOAD: Applying damage records to " .. ship.Name .. "\n")
+
+	if type(data.DamageTotal) == "number" then
+		ship.TotalDamageReceived = data.DamageTotal
+	end
+
+	local records = {}
+	for _, record in ipairs(data.DamageRecords) do
+		if type(record) ~= "table" or type(record.Ship) ~= "string" or type(record.Damage) ~= "number" then
+			ba.print("   Malformed damage record, skipping\n")
+		else
+			local damager = mn.Ships[record.Ship]
+			if damager and damager:isValid() then
+				records[#records+1] = { Ship = record.Ship, Damage = record.Damage }
+			else
+				--Ships in a wing's later waves are not in the registry until their wave arrives
+				local entry = mn.ShipRegistry[record.Ship]
+				if not (entry and entry:isValid()) or entry.Status == SHIP_STATUS_NOT_YET_PRESENT then
+					ba.print("   " .. record.Ship .. " has not arrived yet, holding its damage until it does\n")
+					self.PendingDamage[record.Ship] = self.PendingDamage[record.Ship] or {}
+					table.insert(self.PendingDamage[record.Ship], { Target = ship.Name, Damage = record.Damage })
+				else
+					--Scoring disregards damage from ships that are gone
+					ba.print("   " .. record.Ship .. " is not in the mission, skipping its damage\n")
+				end
+			end
+		end
+	end
+
+	ship:setDamageRecords(records)
+
+end
+
+--Adds the damage held for a ship that had not arrived when its targets were restored.
+function SaveState:ApplyPendingDamage(ship)
+
+	local pending = self.PendingDamage[ship.Name]
+	if not pending then return end
+	self.PendingDamage[ship.Name] = nil
+
+	for _, p in ipairs(pending) do
+		local target = mn.Ships[p.Target]
+		if target and target:isValid() then
+			ba.print("SAVELOAD: Adding held damage from " .. ship.Name .. " to " .. p.Target .. "\n")
+			local records = target:getDamageRecords()
+			records[#records+1] = { Ship = ship.Name, Damage = p.Damage }
+			target:setDamageRecords(records)
+		end
 	end
 
 end
@@ -1049,6 +1265,21 @@ function SaveState:InstantKill(ship)
 	
 end
 
+--Destroying a ship in On Ship Arrive makes the engine skip the next ship of its wing, so late ships are killed here
+function SaveState:KillLateShips()
+
+	if not self.LateKills or #self.LateKills == 0 then return end
+
+	local names = self.LateKills
+	self.LateKills = {}
+
+	for _, name in ipairs(names) do
+		local ship = mn.Ships[name]
+		if ship and ship:isValid() then self:InstantKill(ship) end
+	end
+
+end
+
 --Bon voyage!
 function SaveState:InstantDepart(ship)
 
@@ -1123,8 +1354,8 @@ function SaveState:ApplyLateData(ship,data)
 	local shipname = data.Name or ship.Name
 
 	if data.HasBeenDestroyed then
-		ba.print("   Killing ship...\n")
-		self:InstantKill(ship)
+		ba.print("   Killing ship on the next frame...\n")
+		self.LateKills[#self.LateKills+1] = ship.Name
 		return
 	elseif data.HasDeparted then
 		ba.print("   Instantly departing ship...\n")
@@ -1173,6 +1404,8 @@ function SaveState:ApplyLateData(ship,data)
 	--Also covers ships whose parse object had no MainStatus
 	ba.print("   Applying weapon bank data...\n")
 	self:ApplyShipBankData(ship, data, shipname)
+
+	self:ApplyDamageData(ship, data)
 
 end
 
@@ -1660,6 +1893,7 @@ $On Ship Arrive:
 
 $On Frame:
 [
+	SaveState:KillLateShips()
 	--PrintDebug(SaveState.List)
 	--PrintDebug(SaveState.LoadedData)
 ]
